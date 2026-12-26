@@ -51,7 +51,7 @@ jobs:
           go get go.mau.fi/whatsmeow@latest modernc.org/sqlite@latest google.golang.org/protobuf@latest
           go mod tidy
           mkdir -p ../app/libs
-          gomobile bind -target=android/arm64,android/arm -androidapi 24 -o ../app/libs/wabridge.aar .
+          gomobile bind -v -target=android/arm64,android/arm -androidapi 24 -o ../app/libs/wabridge.aar .
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
