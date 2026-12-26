@@ -23,13 +23,13 @@ import wabridge.Wabridge
 /**
  * Low-battery "wake-up and send" Foreground Service:
  * - Works silently even when the phone screen is locked.
- * - Acquires a brief partial wake lock, opens the whatsmeow SQLite session,
- *   sends the due message, persists Signal keys, disconnects, and stops itself.
+ * - Handles both recurring schedules and single-date one-time schedules.
  */
 class SendForegroundService : Service() {
     companion object {
         const val EXTRA_SCHEDULE_ID = "schedule_id"
         const val EXTRA_IS_TEST = "is_test"
+        const val ACTION_DATA_CHANGED = "com.local.whatsappscheduler.DATA_CHANGED"
         private const val CHANNEL_SENDING = "wa_sending"
         private const val CHANNEL_ALERTS = "wa_alerts"
         private const val FG_NOTIF_ID = 1001
@@ -71,6 +71,7 @@ class SendForegroundService : Service() {
             try {
                 handleSend(scheduleId, isTest)
             } finally {
+                sendBroadcast(Intent(ACTION_DATA_CHANGED).setPackage(packageName))
                 releaseWakeLock()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf(startId)
@@ -84,9 +85,13 @@ class SendForegroundService : Service() {
         val store = ScheduleStore(this)
         val item = store.getSchedule(scheduleId) ?: return
 
-        // Always arm tomorrow's alarm immediately for recurring daily runs
-        if (!isTest) {
+        // Recurring schedules re-arm for their next occurrence; one-time schedules do NOT.
+        if (!isTest && !item.isOneTime()) {
             AlarmScheduler.schedule(this, item)
+        }
+
+        if (!isTest && item.completed) {
+            return
         }
 
         val todayKey = MessageRenderer.todayKey()
@@ -114,13 +119,21 @@ class SendForegroundService : Service() {
             Wabridge.sendTextOnce(dbDir, item.phone, rendered, true)
             if (!isTest) {
                 store.markSentToday(item.id, todayKey)
+                if (item.isOneTime()) {
+                    store.saveSchedule(item.copy(enabled = false, completed = true))
+                    AlarmScheduler.cancel(this, item.id)
+                }
             }
             store.addLog(
                 LogEntry(
                     status = "success",
                     label = item.label,
                     phone = "+${item.phone}",
-                    detail = if (isTest) "Test sent: \"$rendered\"" else "Sent: \"$rendered\""
+                    detail = when {
+                        isTest -> "Test sent: \"$rendered\""
+                        item.isOneTime() -> "One-time message sent: \"$rendered\""
+                        else -> "Sent: \"$rendered\""
+                    }
                 )
             )
             postAlert(

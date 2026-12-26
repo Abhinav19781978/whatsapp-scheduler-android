@@ -34,6 +34,13 @@ class ScheduleStore(context: Context) {
                     for (j in 0 until daysArr.length()) days.add(daysArr.getInt(j))
                 }
                 if (days.isEmpty()) days.addAll(1..7)
+                val inferredMode = when {
+                    days.size == 7 -> ScheduleItem.MODE_DAILY
+                    days == ScheduleItem.WEEKDAYS -> ScheduleItem.MODE_WEEKDAYS
+                    days == ScheduleItem.WEEKENDS -> ScheduleItem.MODE_WEEKENDS
+                    else -> ScheduleItem.MODE_CUSTOM
+                }
+                val onceDateRaw = obj.optString("onceDate", "").takeIf { it.isNotBlank() }
                 ScheduleItem(
                     id = obj.getString("id"),
                     label = obj.optString("label", obj.getString("phone")),
@@ -42,7 +49,10 @@ class ScheduleStore(context: Context) {
                     hour = obj.getInt("hour"),
                     minute = obj.getInt("minute"),
                     days = days,
-                    enabled = obj.optBoolean("enabled", true)
+                    enabled = obj.optBoolean("enabled", true),
+                    repeatMode = obj.optString("repeatMode", inferredMode).ifBlank { inferredMode },
+                    onceDate = onceDateRaw,
+                    completed = obj.optBoolean("completed", false)
                 )
             }
         } catch (_: Exception) {
@@ -69,17 +79,21 @@ class ScheduleStore(context: Context) {
         items.forEach { s ->
             val daysArr = JSONArray()
             s.days.sorted().forEach { daysArr.put(it) }
-            arr.put(
-                JSONObject()
-                    .put("id", s.id)
-                    .put("label", s.label)
-                    .put("phone", s.phone)
-                    .put("message", s.message)
-                    .put("hour", s.hour)
-                    .put("minute", s.minute)
-                    .put("days", daysArr)
-                    .put("enabled", s.enabled)
-            )
+            val obj = JSONObject()
+                .put("id", s.id)
+                .put("label", s.label)
+                .put("phone", s.phone)
+                .put("message", s.message)
+                .put("hour", s.hour)
+                .put("minute", s.minute)
+                .put("days", daysArr)
+                .put("enabled", s.enabled)
+                .put("repeatMode", s.repeatMode)
+                .put("completed", s.completed)
+            if (!s.onceDate.isNullOrBlank()) {
+                obj.put("onceDate", s.onceDate)
+            }
+            arr.put(obj)
         }
         file.writeText(arr.toString())
     }
@@ -139,5 +153,9 @@ class ScheduleStore(context: Context) {
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    fun clearLogs() = synchronized(lock) {
+        if (logFile.exists()) logFile.delete()
     }
 }

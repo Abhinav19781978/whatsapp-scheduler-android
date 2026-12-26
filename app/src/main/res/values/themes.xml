@@ -3,8 +3,23 @@
     <style name="Theme.WhatsAppScheduler" parent="Theme.Material3.Dark.NoActionBar">
         <item name="colorPrimary">@color/accent_green</item>
         <item name="colorOnPrimary">@color/accent_green_dark</item>
+        <item name="colorSecondary">@color/accent_blue</item>
+        <item name="colorSurface">@color/surface_elevated</item>
+        <item name="colorOnSurface">@color/text_primary</item>
         <item name="android:windowBackground">@color/bg_dark</item>
         <item name="android:statusBarColor">@color/bg_dark</item>
         <item name="android:navigationBarColor">@color/bg_dark</item>
+        <item name="bottomSheetDialogTheme">@style/ThemeOverlay.WhatsAppScheduler.BottomSheet</item>
+    </style>
+
+    <style name="ThemeOverlay.WhatsAppScheduler.BottomSheet" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="bottomSheetStyle">@style/Widget.WhatsAppScheduler.BottomSheet</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowSoftInputMode">adjustResize</item>
+    </style>
+
+    <style name="Widget.WhatsAppScheduler.BottomSheet" parent="Widget.Material3.BottomSheet">
+        <item name="android:background">@drawable/bg_bottom_sheet</item>
+        <item name="backgroundTint">@color/surface_elevated</item>
     </style>
 </resources>

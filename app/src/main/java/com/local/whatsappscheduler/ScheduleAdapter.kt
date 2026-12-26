@@ -2,6 +2,7 @@ package com.local.whatsappscheduler
 
 import android.view.LayoutInflater
 import android.view.ViewGroup
+import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
 import com.local.whatsappscheduler.databinding.ItemScheduleBinding
 
@@ -29,18 +30,47 @@ class ScheduleAdapter(
     override fun onBindViewHolder(holder: VH, position: Int) {
         val item = items[position]
         val b = holder.binding
+        val ctx = b.root.context
+
+        b.tvTimeBig.text = item.formattedTime()
         b.tvLabel.text = item.label
         b.tvPhone.text = "+${item.phone}"
         b.tvMessage.text = item.message
-        b.tvMeta.text = "${item.formattedTime()} · ${item.formattedDays()}"
+        b.tvNextRun.text = item.formattedNextRun()
+
+        when {
+            item.completed -> {
+                b.tvModeBadge.text = "SENT"
+                b.tvModeBadge.setBackgroundResource(R.drawable.bg_pill_muted)
+                b.tvModeBadge.setTextColor(ContextCompat.getColor(ctx, R.color.accent_green_text))
+                b.tvNextRun.setTextColor(ContextCompat.getColor(ctx, R.color.accent_green_text))
+            }
+            item.isOneTime() -> {
+                val datePart = ScheduleItem.formatShortDate(item.onceDate)
+                b.tvModeBadge.text = if (datePart.isNotEmpty()) "ONCE · $datePart" else "ONCE"
+                b.tvModeBadge.setBackgroundResource(R.drawable.bg_pill_blue)
+                b.tvModeBadge.setTextColor(ContextCompat.getColor(ctx, R.color.accent_blue_text))
+                b.tvNextRun.setTextColor(ContextCompat.getColor(ctx, R.color.text_secondary))
+            }
+            else -> {
+                b.tvModeBadge.text = item.formattedDays().uppercase()
+                b.tvModeBadge.setBackgroundResource(R.drawable.bg_pill_emerald)
+                b.tvModeBadge.setTextColor(ContextCompat.getColor(ctx, R.color.accent_green_text))
+                b.tvNextRun.setTextColor(ContextCompat.getColor(ctx, R.color.text_secondary))
+            }
+        }
 
         b.swEnabled.setOnCheckedChangeListener(null)
-        b.swEnabled.isChecked = item.enabled
-        b.root.alpha = if (item.enabled) 1f else 0.58f
+        b.swEnabled.isChecked = item.enabled && !item.completed
+        b.root.alpha = when {
+            item.completed -> 0.72f
+            item.enabled -> 1f
+            else -> 0.56f
+        }
         b.swEnabled.setOnCheckedChangeListener { _, checked -> onToggle(item, checked) }
 
+        b.root.setOnClickListener { onEdit(item) }
         b.btnTest.setOnClickListener { onTest(item) }
-        b.btnEdit.setOnClickListener { onEdit(item) }
         b.btnDelete.setOnClickListener { onDelete(item) }
     }
 
