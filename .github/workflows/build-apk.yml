@@ -49,6 +49,7 @@ jobs:
           gomobile init
           cd wabridge
           go get go.mau.fi/whatsmeow@latest modernc.org/sqlite@latest google.golang.org/protobuf@latest
+          go get -tool golang.org/x/mobile/cmd/gobind@latest
           go mod tidy
           mkdir -p ../app/libs
           gomobile bind -v -target=android/arm64,android/arm -androidapi 24 -o ../app/libs/wabridge.aar .
