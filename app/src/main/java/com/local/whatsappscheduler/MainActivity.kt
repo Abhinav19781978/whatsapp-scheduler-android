@@ -17,8 +17,11 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.provider.ContactsContract
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.EditText
@@ -32,8 +35,10 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.local.whatsappscheduler.databinding.ActivityMainBinding
+import com.local.whatsappscheduler.databinding.DialogContactsBinding
 import com.local.whatsappscheduler.databinding.DialogLogsBinding
 import com.local.whatsappscheduler.databinding.DialogScheduleBinding
+import org.json.JSONArray
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -66,9 +71,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var pendingContactsReload: (() -> Unit)? = null
+
     private val notifPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
             refreshPermissionBanner()
+        }
+
+    private val contactsPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                pendingContactsReload?.invoke()
+            } else {
+                Toast.makeText(
+                    this,
+                    "Contacts permission denied. You can still type numbers or tap Sync WA.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -441,6 +461,18 @@ class MainActivity : AppCompatActivity() {
             db.etMessage.setText(existing.message)
         }
 
+        db.btnPickContact.setOnClickListener {
+            showContactPickerSheet { picked ->
+                db.etPhone.setText("+${picked.phone}")
+                db.etPhone.error = null
+                if (db.etLabel.text.toString().trim().isEmpty() ||
+                    MessageRenderer.digitsOnly(db.etLabel.text.toString()) == picked.phone
+                ) {
+                    db.etLabel.setText(picked.name)
+                }
+            }
+        }
+
         db.toggleMode.check(if (isOnce) R.id.btnModeOnce else R.id.btnModeRepeat)
         db.toggleMode.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
@@ -628,5 +660,233 @@ class MainActivity : AppCompatActivity() {
         }
 
         sheet.show()
+    }
+
+    private fun hasContactsPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun showContactPickerSheet(onPicked: (ContactItem) -> Unit) {
+        val sheet = BottomSheetDialog(this)
+        val db = DialogContactsBinding.inflate(LayoutInflater.from(this))
+        sheet.setContentView(db.root)
+        sheet.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+        sheet.behavior.skipCollapsed = true
+
+        var allContacts: List<ContactItem> = emptyList()
+        var onlyWhatsApp = true
+        var query = ""
+
+        val contactAdapter = ContactAdapter { item ->
+            onPicked(item)
+            sheet.dismiss()
+        }
+        db.rvContacts.layoutManager = LinearLayoutManager(this)
+        db.rvContacts.adapter = contactAdapter
+
+        fun applyFilter() {
+            val q = query.trim().lowercase(Locale.ROOT)
+            val qDigits = MessageRenderer.digitsOnly(q)
+            val filtered = allContacts.filter { c ->
+                val matchesTab = !onlyWhatsApp || c.isWhatsApp
+                if (!matchesTab) return@filter false
+                if (q.isEmpty()) return@filter true
+                c.name.lowercase(Locale.ROOT).contains(q) ||
+                    (qDigits.isNotEmpty() && c.phone.contains(qDigits))
+            }
+            contactAdapter.submit(filtered)
+            val empty = filtered.isEmpty()
+            db.tvContactsEmpty.visibility = if (empty) View.VISIBLE else View.GONE
+            db.rvContacts.visibility = if (empty) View.GONE else View.VISIBLE
+            db.tvContactsStatus.text = if (onlyWhatsApp) {
+                "${filtered.size} WhatsApp contact(s)"
+            } else {
+                "${filtered.size} contact(s)"
+            }
+        }
+
+        fun loadContacts() {
+            db.cardContactsPermission.visibility =
+                if (hasContactsPermission()) View.GONE else View.VISIBLE
+            db.tvContactsStatus.text = "Loading contacts…"
+
+            CoroutineScope(Dispatchers.IO).launch {
+                val loaded = loadMergedContacts()
+                withContext(Dispatchers.Main) {
+                    allContacts = loaded
+                    // If user has no confirmed WA contacts yet but has phone contacts, show All tab cleanly
+                    val waCount = loaded.count { it.isWhatsApp }
+                    if (waCount == 0 && loaded.isNotEmpty() && onlyWhatsApp) {
+                        onlyWhatsApp = false
+                        db.contactFilterGroup.check(R.id.chipContactsAll)
+                    }
+                    applyFilter()
+                }
+            }
+        }
+
+        pendingContactsReload = { loadContacts() }
+        sheet.setOnDismissListener { pendingContactsReload = null }
+
+        db.btnGrantContacts.setOnClickListener {
+            contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+        }
+
+        db.btnSyncWaContacts.setOnClickListener {
+            db.btnSyncWaContacts.isEnabled = false
+            db.btnSyncWaContacts.text = "Syncing…"
+            db.tvContactsStatus.text = "Syncing WhatsApp contacts…"
+            CoroutineScope(Dispatchers.IO).launch {
+                val errorMsg = try {
+                    Wabridge.syncContacts(dbDir)
+                    null
+                } catch (e: Exception) {
+                    e.message ?: "Sync failed"
+                }
+                val loaded = loadMergedContacts()
+                withContext(Dispatchers.Main) {
+                    db.btnSyncWaContacts.isEnabled = true
+                    db.btnSyncWaContacts.text = "Sync WA"
+                    allContacts = loaded
+                    if (errorMsg != null) {
+                        Toast.makeText(this@MainActivity, errorMsg, Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Synced ${loaded.count { it.isWhatsApp }} WhatsApp contact(s)",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        onlyWhatsApp = true
+                        db.contactFilterGroup.check(R.id.chipContactsWa)
+                    }
+                    applyFilter()
+                }
+            }
+        }
+
+        db.contactFilterGroup.setOnCheckedStateChangeListener { _, checkedIds ->
+            onlyWhatsApp = checkedIds.firstOrNull() == R.id.chipContactsWa
+            applyFilter()
+        }
+
+        db.etSearchContact.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                query = s?.toString().orEmpty()
+                applyFilter()
+            }
+        })
+
+        // Ask once automatically on first open if not yet granted
+        if (!hasContactsPermission()) {
+            db.cardContactsPermission.visibility = View.VISIBLE
+        }
+        loadContacts()
+        sheet.show()
+    }
+
+    private fun loadMergedContacts(): List<ContactItem> {
+        val byKey = LinkedHashMap<String, ContactItem>()
+
+        fun keyFor(digits: String): String =
+            if (digits.length > 10) digits.takeLast(10) else digits
+
+        fun upsert(name: String, rawPhone: String, isWhatsApp: Boolean) {
+            val digits = MessageRenderer.digitsOnly(rawPhone)
+            if (digits.length < 7 || digits.length > 15) return
+            val cleanName = name.trim().ifEmpty { "+$digits" }
+            val k = keyFor(digits)
+            val prev = byKey[k]
+            if (prev == null) {
+                byKey[k] = ContactItem(name = cleanName, phone = digits, isWhatsApp = isWhatsApp)
+            } else {
+                // Prefer full international digits and saved non-numeric display name
+                val betterPhone = if (digits.length >= prev.phone.length) digits else prev.phone
+                val prevIsNum = prev.name.startsWith("+")
+                val newIsNum = cleanName.startsWith("+")
+                val betterName = when {
+                    prevIsNum && !newIsNum -> cleanName
+                    else -> prev.name
+                }
+                byKey[k] = ContactItem(
+                    name = betterName,
+                    phone = betterPhone,
+                    isWhatsApp = prev.isWhatsApp || isWhatsApp
+                )
+            }
+        }
+
+        // 1. Cached whatsmeow synced WhatsApp contacts (exact international JIDs)
+        try {
+            val json = Wabridge.getContactsJson(dbDir)
+            val arr = JSONArray(json)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                upsert(obj.optString("name"), obj.optString("phone"), true)
+            }
+        } catch (_: Exception) {
+        }
+
+        if (hasContactsPermission()) {
+            // 2. Android ContactsProvider WhatsApp profile entries (fast, offline, real saved names)
+            try {
+                val selection = "${ContactsContract.Data.MIMETYPE}=? OR ${ContactsContract.Data.MIMETYPE}=?"
+                val selectionArgs = arrayOf(
+                    "vnd.android.cursor.item/vnd.com.whatsapp.profile",
+                    "vnd.android.cursor.item/vnd.com.whatsapp.w4b.profile"
+                )
+                val projection = arrayOf(
+                    ContactsContract.Data.DISPLAY_NAME,
+                    ContactsContract.Data.DATA1
+                )
+                contentResolver.query(
+                    ContactsContract.Data.CONTENT_URI,
+                    projection,
+                    selection,
+                    selectionArgs,
+                    null
+                )?.use { cursor ->
+                    val nameIdx = cursor.getColumnIndex(ContactsContract.Data.DISPLAY_NAME)
+                    val dataIdx = cursor.getColumnIndex(ContactsContract.Data.DATA1)
+                    while (cursor.moveToNext()) {
+                        val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                        val jid = if (dataIdx >= 0) cursor.getString(dataIdx).orEmpty() else ""
+                        val num = jid.substringBefore("@")
+                        upsert(name, num, true)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            // 3. All Android phone contacts (shown under "All Contacts" tab)
+            try {
+                val projection = arrayOf(
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER
+                )
+                contentResolver.query(
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    projection,
+                    null,
+                    null,
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC"
+                )?.use { cursor ->
+                    val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                    val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                    while (cursor.moveToNext()) {
+                        val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                        val num = if (numIdx >= 0) cursor.getString(numIdx).orEmpty() else ""
+                        upsert(name, num, false)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        return byKey.values.sortedWith(
+            compareByDescending<ContactItem> { it.isWhatsApp }
+                .thenBy { it.name.lowercase(Locale.ROOT) }
+        )
     }
 }

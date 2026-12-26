@@ -2,16 +2,19 @@ package wabridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
@@ -317,4 +320,136 @@ func UnlinkAndWipe(dbDir string) error {
 		_ = os.Remove(dbPath + suffix)
 	}
 	return nil
+}
+
+type waContactDTO struct {
+	Name  string `json:"name"`
+	Phone string `json:"phone"`
+}
+
+func marshalContactsMap(contacts map[types.JID]types.ContactInfo) (string, error) {
+	list := make([]waContactDTO, 0, len(contacts))
+	for jid, info := range contacts {
+		if jid.Server != types.DefaultUserServer || jid.User == "" {
+			continue
+		}
+		digits := digitsOnly(jid.User)
+		if len(digits) < 7 || len(digits) > 15 {
+			continue
+		}
+		name := strings.TrimSpace(info.FullName)
+		if name == "" {
+			name = strings.TrimSpace(info.FirstName)
+		}
+		if name == "" {
+			name = strings.TrimSpace(info.PushName)
+		}
+		if name == "" {
+			name = strings.TrimSpace(info.BusinessName)
+		}
+		if name == "" {
+			name = "+" + digits
+		}
+		list = append(list, waContactDTO{Name: name, Phone: digits})
+	}
+
+	sort.Slice(list, func(i, j int) bool {
+		return strings.ToLower(list[i].Name) < strings.ToLower(list[j].Name)
+	})
+
+	out, err := json.Marshal(list)
+	if err != nil {
+		return "[]", err
+	}
+	return string(out), nil
+}
+
+// GetContactsJson reads cached WhatsApp contacts directly from the local SQLite store.
+func GetContactsJson(dbDir string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	dbPath := filepath.Join(dbDir, "wa_session.db")
+	if _, err := os.Stat(dbPath); err != nil {
+		return "[]", nil
+	}
+
+	container, err := openStore(ctx, dbDir)
+	if err != nil {
+		return "[]", err
+	}
+	defer container.Close()
+
+	device, err := container.GetFirstDevice(ctx)
+	if err != nil || device == nil || device.ID == nil {
+		return "[]", nil
+	}
+
+	contacts, err := device.Contacts.GetAllContacts(ctx)
+	if err != nil {
+		return "[]", err
+	}
+	return marshalContactsMap(contacts)
+}
+
+// SyncContacts briefly connects to WhatsApp, refreshes the synced contact store via app-state,
+// and returns the updated contacts as a JSON array.
+func SyncContacts(dbDir string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+
+	container, err := openStore(ctx, dbDir)
+	if err != nil {
+		return "[]", fmt.Errorf("open session db: %w", err)
+	}
+	defer container.Close()
+
+	device, err := container.GetFirstDevice(ctx)
+	if err != nil {
+		return "[]", fmt.Errorf("load device: %w", err)
+	}
+	if device == nil || device.ID == nil {
+		return "[]", errors.New("WhatsApp is not linked yet")
+	}
+
+	client := whatsmeow.NewClient(device, waLog.Noop)
+	connected := make(chan struct{}, 1)
+	loggedOut := make(chan struct{}, 1)
+
+	client.AddEventHandler(func(evt interface{}) {
+		switch evt.(type) {
+		case *events.Connected:
+			select {
+			case connected <- struct{}{}:
+			default:
+			}
+		case *events.LoggedOut:
+			select {
+			case loggedOut <- struct{}{}:
+			default:
+			}
+		}
+	})
+
+	if err := client.Connect(); err != nil {
+		return "[]", fmt.Errorf("connect: %w", err)
+	}
+	defer client.Disconnect()
+
+	select {
+	case <-connected:
+	case <-loggedOut:
+		return "[]", errors.New("WhatsApp logged out this phone. Re-link first.")
+	case <-ctx.Done():
+		return "[]", errors.New("connection timed out (check internet)")
+	}
+
+	_ = client.FetchAppState(ctx, appstate.WAPatchCriticalUnblockLow, false, false)
+	time.Sleep(1500 * time.Millisecond)
+
+	contacts, err := device.Contacts.GetAllContacts(ctx)
+	if err != nil {
+		return "[]", err
+	}
+	return marshalContactsMap(contacts)
 }
