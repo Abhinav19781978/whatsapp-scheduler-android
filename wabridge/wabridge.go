@@ -211,15 +211,28 @@ func StartPhonePairing(dbDir string, rawPhone string, cb PairCallback) {
 
 // SendTextOnce implements the low-battery "wake-up and send" pattern:
 // opens the saved SQLite session, connects briefly, optionally checks registration,
-// sends one text message, flushes briefly, and disconnects cleanly.
+// sends one text message to a phone number or group JID (@g.us), flushes, and disconnects cleanly.
 func SendTextOnce(dbDir string, rawTo string, text string, verifyExists bool) error {
 	if strings.TrimSpace(text) == "" {
 		return errors.New("message text is empty")
 	}
 
-	digits := digitsOnly(rawTo)
-	if len(digits) < 7 || len(digits) > 15 {
-		return errors.New("invalid recipient phone number (include country code)")
+	trimmed := strings.TrimSpace(rawTo)
+	isJid := strings.Contains(trimmed, "@")
+	var digits string
+	var parsedJID types.JID
+
+	if isJid {
+		j, err := types.ParseJID(trimmed)
+		if err != nil || j.User == "" {
+			return errors.New("invalid WhatsApp group or recipient ID")
+		}
+		parsedJID = j
+	} else {
+		digits = digitsOnly(trimmed)
+		if len(digits) < 7 || len(digits) > 15 {
+			return errors.New("invalid recipient phone number (include country code)")
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -271,15 +284,20 @@ func SendTextOnce(dbDir string, rawTo string, text string, verifyExists bool) er
 		return errors.New("connection timed out (check internet)")
 	}
 
-	targetJID := types.NewJID(digits, types.DefaultUserServer)
-	if verifyExists {
-		resp, err := client.IsOnWhatsApp(ctx, []string{"+" + digits})
-		if err == nil && len(resp) > 0 {
-			if !resp[0].IsIn {
-				return fmt.Errorf("+%s is not registered on WhatsApp", digits)
-			}
-			if resp[0].JID.User != "" {
-				targetJID = resp[0].JID
+	var targetJID types.JID
+	if isJid {
+		targetJID = parsedJID
+	} else {
+		targetJID = types.NewJID(digits, types.DefaultUserServer)
+		if verifyExists {
+			resp, err := client.IsOnWhatsApp(ctx, []string{"+" + digits})
+			if err == nil && len(resp) > 0 {
+				if !resp[0].IsIn {
+					return fmt.Errorf("+%s is not registered on WhatsApp", digits)
+				}
+				if resp[0].JID.User != "" {
+					targetJID = resp[0].JID
+				}
 			}
 		}
 	}
@@ -452,4 +470,93 @@ func SyncContacts(dbDir string) (string, error) {
 		return "[]", err
 	}
 	return marshalContactsMap(contacts)
+}
+
+type waGroupDTO struct {
+	JID     string `json:"jid"`
+	Name    string `json:"name"`
+	Members int    `json:"members"`
+}
+
+// GetJoinedGroupsJson briefly connects to WhatsApp and fetches all joined groups as JSON.
+func GetJoinedGroupsJson(dbDir string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+
+	container, err := openStore(ctx, dbDir)
+	if err != nil {
+		return "[]", fmt.Errorf("open session db: %w", err)
+	}
+	defer container.Close()
+
+	device, err := container.GetFirstDevice(ctx)
+	if err != nil {
+		return "[]", fmt.Errorf("load device: %w", err)
+	}
+	if device == nil || device.ID == nil {
+		return "[]", errors.New("WhatsApp is not linked yet")
+	}
+
+	client := whatsmeow.NewClient(device, waLog.Noop)
+	connected := make(chan struct{}, 1)
+	loggedOut := make(chan struct{}, 1)
+
+	client.AddEventHandler(func(evt interface{}) {
+		switch evt.(type) {
+		case *events.Connected:
+			select {
+			case connected <- struct{}{}:
+			default:
+			}
+		case *events.LoggedOut:
+			select {
+			case loggedOut <- struct{}{}:
+			default:
+			}
+		}
+	})
+
+	if err := client.Connect(); err != nil {
+		return "[]", fmt.Errorf("connect: %w", err)
+	}
+	defer client.Disconnect()
+
+	select {
+	case <-connected:
+	case <-loggedOut:
+		return "[]", errors.New("WhatsApp logged out this phone. Re-link first.")
+	case <-ctx.Done():
+		return "[]", errors.New("connection timed out (check internet)")
+	}
+
+	groups, err := client.GetJoinedGroups(ctx)
+	if err != nil {
+		return "[]", fmt.Errorf("fetch groups: %w", err)
+	}
+
+	list := make([]waGroupDTO, 0, len(groups))
+	for _, g := range groups {
+		if g == nil || g.JID.User == "" {
+			continue
+		}
+		name := strings.TrimSpace(g.Name)
+		if name == "" {
+			name = "Unnamed Group"
+		}
+		list = append(list, waGroupDTO{
+			JID:     g.JID.String(),
+			Name:    name,
+			Members: len(g.Participants),
+		})
+	}
+
+	sort.Slice(list, func(i, j int) bool {
+		return strings.ToLower(list[i].Name) < strings.ToLower(list[j].Name)
+	})
+
+	out, err := json.Marshal(list)
+	if err != nil {
+		return "[]", err
+	}
+	return string(out), nil
 }

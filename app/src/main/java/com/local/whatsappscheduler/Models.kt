@@ -66,6 +66,10 @@ data class ScheduleItem(
 
     fun isOneTime(): Boolean = repeatMode == MODE_ONCE
 
+    fun isGroup(): Boolean = phone.contains("@g.us")
+
+    fun displayRecipient(): String = if (isGroup()) "WhatsApp Group" else "+$phone"
+
     fun formattedTime(): String = formatTime12h(hour, minute)
 
     fun formattedDays(): String {

@@ -104,7 +104,7 @@ class SendForegroundService : Service() {
                 LogEntry(
                     status = "info",
                     label = item.label,
-                    phone = "+${item.phone}",
+                    phone = item.displayRecipient(),
                     detail = "Offline — queued to retry automatically when internet returns."
                 )
             )
@@ -128,7 +128,7 @@ class SendForegroundService : Service() {
                 LogEntry(
                     status = "success",
                     label = item.label,
-                    phone = "+${item.phone}",
+                    phone = item.displayRecipient(),
                     detail = when {
                         isTest -> "Test sent: \"$rendered\""
                         item.isOneTime() -> "One-time message sent: \"$rendered\""
@@ -147,7 +147,7 @@ class SendForegroundService : Service() {
                 LogEntry(
                     status = "error",
                     label = item.label,
-                    phone = "+${item.phone}",
+                    phone = item.displayRecipient(),
                     detail = msg
                 )
             )

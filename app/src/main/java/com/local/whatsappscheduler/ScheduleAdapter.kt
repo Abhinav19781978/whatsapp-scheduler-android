@@ -34,7 +34,7 @@ class ScheduleAdapter(
 
         b.tvTimeBig.text = item.formattedTime()
         b.tvLabel.text = item.label
-        b.tvPhone.text = "+${item.phone}"
+        b.tvPhone.text = item.displayRecipient()
         b.tvMessage.text = item.message
         b.tvNextRun.text = item.formattedNextRun()
 

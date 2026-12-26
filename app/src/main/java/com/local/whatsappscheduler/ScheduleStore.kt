@@ -10,6 +10,7 @@ class ScheduleStore(context: Context) {
     private val file = File(context.filesDir, "schedules.json")
     private val sentFile = File(context.filesDir, "sent_log.json")
     private val logFile = File(context.filesDir, "activity_log.json")
+    private val groupsCacheFile = File(context.filesDir, "groups_cache.json")
 
     companion object {
         private const val MAX_LOGS = 100
@@ -157,5 +158,18 @@ class ScheduleStore(context: Context) {
 
     fun clearLogs() = synchronized(lock) {
         if (logFile.exists()) logFile.delete()
+    }
+
+    fun saveGroupsCache(json: String) = synchronized(lock) {
+        groupsCacheFile.writeText(json)
+    }
+
+    fun loadGroupsCache(): String = synchronized(lock) {
+        if (!groupsCacheFile.exists()) return "[]"
+        return try {
+            groupsCacheFile.readText().ifBlank { "[]" }
+        } catch (_: Exception) {
+            "[]"
+        }
     }
 }

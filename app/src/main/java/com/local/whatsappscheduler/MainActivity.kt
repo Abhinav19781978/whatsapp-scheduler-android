@@ -36,6 +36,7 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.local.whatsappscheduler.databinding.ActivityMainBinding
 import com.local.whatsappscheduler.databinding.DialogContactsBinding
+import com.local.whatsappscheduler.databinding.DialogGroupsBinding
 import com.local.whatsappscheduler.databinding.DialogLogsBinding
 import com.local.whatsappscheduler.databinding.DialogScheduleBinding
 import org.json.JSONArray
@@ -456,7 +457,7 @@ class MainActivity : AppCompatActivity() {
 
         db.tvSheetTitle.text = if (existing == null) "New Schedule" else "Edit Schedule"
         if (existing != null) {
-            db.etPhone.setText("+${existing.phone}")
+            db.etPhone.setText(if (existing.isGroup()) existing.phone else "+${existing.phone}")
             db.etLabel.setText(existing.label)
             db.etMessage.setText(existing.message)
         }
@@ -470,6 +471,14 @@ class MainActivity : AppCompatActivity() {
                 ) {
                     db.etLabel.setText(picked.name)
                 }
+            }
+        }
+
+        db.btnPickGroup.setOnClickListener {
+            showGroupPickerSheet { picked ->
+                db.etPhone.setText(picked.jid)
+                db.etPhone.error = null
+                db.etLabel.setText(picked.name)
             }
         }
 
@@ -559,10 +568,16 @@ class MainActivity : AppCompatActivity() {
         db.btnSheetCancel.setOnClickListener { sheet.dismiss() }
 
         db.btnSheetSave.setOnClickListener {
-            val digits = MessageRenderer.digitsOnly(db.etPhone.text.toString())
+            val rawTarget = db.etPhone.text.toString().trim()
+            val isGroupJid = rawTarget.contains("@g.us")
+            val storedTarget = if (isGroupJid) rawTarget else MessageRenderer.digitsOnly(rawTarget)
             val msg = db.etMessage.text.toString().trim()
-            if (digits.length < 7 || digits.length > 15) {
-                db.etPhone.error = "Include country code (7–15 digits)"
+            if (!isGroupJid && (storedTarget.length < 7 || storedTarget.length > 15)) {
+                db.etPhone.error = "Include country code (7–15 digits) or pick a group"
+                return@setOnClickListener
+            }
+            if (isGroupJid && storedTarget.substringBefore("@").isBlank()) {
+                db.etPhone.error = "Invalid group ID"
                 return@setOnClickListener
             }
             if (msg.isEmpty()) {
@@ -570,7 +585,8 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
 
-            val label = db.etLabel.text.toString().trim().ifEmpty { "+$digits" }
+            val defaultLabel = if (isGroupJid) "WhatsApp Group" else "+$storedTarget"
+            val label = db.etLabel.text.toString().trim().ifEmpty { defaultLabel }
             val mode = when {
                 isOnce -> ScheduleItem.MODE_ONCE
                 selectedDays == ScheduleItem.ALL_DAYS -> ScheduleItem.MODE_DAILY
@@ -581,13 +597,13 @@ class MainActivity : AppCompatActivity() {
 
             val item = (existing ?: ScheduleItem(
                 label = label,
-                phone = digits,
+                phone = storedTarget,
                 message = msg,
                 hour = pickedHour,
                 minute = pickedMinute
             )).copy(
                 label = label,
-                phone = digits,
+                phone = storedTarget,
                 message = msg,
                 hour = pickedHour,
                 minute = pickedMinute,
@@ -888,5 +904,103 @@ class MainActivity : AppCompatActivity() {
             compareByDescending<ContactItem> { it.isWhatsApp }
                 .thenBy { it.name.lowercase(Locale.ROOT) }
         )
+    }
+
+    private fun parseGroupsJson(json: String): List<GroupItem> {
+        val list = mutableListOf<GroupItem>()
+        try {
+            val arr = JSONArray(json)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val jid = obj.optString("jid")
+                if (jid.isBlank()) continue
+                list.add(
+                    GroupItem(
+                        jid = jid,
+                        name = obj.optString("name", "Unnamed Group"),
+                        members = obj.optInt("members", 0)
+                    )
+                )
+            }
+        } catch (_: Exception) {
+        }
+        return list
+    }
+
+    private fun showGroupPickerSheet(onPicked: (GroupItem) -> Unit) {
+        val sheet = BottomSheetDialog(this)
+        val db = DialogGroupsBinding.inflate(LayoutInflater.from(this))
+        sheet.setContentView(db.root)
+        sheet.behavior.state = BottomSheetBehavior.STATE_EXPANDED
+        sheet.behavior.skipCollapsed = true
+
+        var allGroups: List<GroupItem> = parseGroupsJson(store.loadGroupsCache())
+        var query = ""
+
+        val groupAdapter = GroupAdapter { item ->
+            onPicked(item)
+            sheet.dismiss()
+        }
+        db.rvGroups.layoutManager = LinearLayoutManager(this)
+        db.rvGroups.adapter = groupAdapter
+
+        fun applyFilter() {
+            val q = query.trim().lowercase(Locale.ROOT)
+            val filtered = allGroups.filter { g ->
+                q.isEmpty() || g.name.lowercase(Locale.ROOT).contains(q)
+            }
+            groupAdapter.submit(filtered)
+            val empty = filtered.isEmpty()
+            db.tvGroupsEmpty.visibility = if (empty) View.VISIBLE else View.GONE
+            db.rvGroups.visibility = if (empty) View.GONE else View.VISIBLE
+            db.tvGroupsStatus.text = "${filtered.size} group(s)"
+        }
+
+        fun fetchGroupsLive() {
+            db.btnRefreshGroups.isEnabled = false
+            db.btnRefreshGroups.text = "Loading…"
+            db.tvGroupsStatus.text = "Fetching joined groups from WhatsApp…"
+            CoroutineScope(Dispatchers.IO).launch {
+                val result = try {
+                    val json = Wabridge.getJoinedGroupsJson(dbDir)
+                    store.saveGroupsCache(json)
+                    Result.success(parseGroupsJson(json))
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+                withContext(Dispatchers.Main) {
+                    db.btnRefreshGroups.isEnabled = true
+                    db.btnRefreshGroups.text = "Refresh"
+                    result.onSuccess { list ->
+                        allGroups = list
+                        applyFilter()
+                    }.onFailure { err ->
+                        Toast.makeText(
+                            this@MainActivity,
+                            err.message ?: "Failed to load groups",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        applyFilter()
+                    }
+                }
+            }
+        }
+
+        db.btnRefreshGroups.setOnClickListener { fetchGroupsLive() }
+
+        db.etSearchGroup.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                query = s?.toString().orEmpty()
+                applyFilter()
+            }
+        })
+
+        applyFilter()
+        if (allGroups.isEmpty()) {
+            fetchGroupsLive()
+        }
+        sheet.show()
     }
 }
