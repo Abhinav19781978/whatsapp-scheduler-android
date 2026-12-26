@@ -1,0 +1,11 @@
+.gradle/
+build/
+app/build/
+app/libs/*.aar
+app/libs/*.jar
+local.properties
+*.apk
+.DS_Store
+*.iml
+.idea/
+wabridge/go.sum
